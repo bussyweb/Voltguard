@@ -378,8 +378,8 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       stepsTitle: 'Two Ways to Generate Your Offline .apk File',
       steps: [
         {
-          title: 'Phone-Only Method (No PC Needed — GitHub Actions)',
-          body: 'Download the .zip above, extract it, and upload the files (including .github/workflows/build-apk.yml) to a new free GitHub repository. Open the Actions tab and wait ~2 minutes for VoltGuard-Offline-APK (app-debug.apk) to build automatically.',
+          title: 'Direct APK Download on GitHub Releases (No PC Needed)',
+          body: 'Push this app to GitHub (or upload the extracted .zip files including .github/workflows/build-apk.yml). Wait ~2 minutes for GitHub Actions to finish, then open the Releases tab and tap VoltGuard-Offline-NoRoot.apk to download and install directly on Android.',
         },
         {
           title: 'PC Method (Android Studio — 1 Click Open)',
@@ -626,8 +626,8 @@ export const TRANSLATIONS: Record<Language, TranslationBundle> = {
       stepsTitle: 'Apna Offline .apk Banane Ke 2 Aasaan Tareeke',
       steps: [
         {
-          title: 'Bina PC Ke Phone Se APK Banayein (GitHub Actions)',
-          body: 'Upar se .zip download karke unzip karein aur saari files (.github/workflows/build-apk.yml samet) ek free GitHub repo mein upload kar dein. Actions tab mein 2 minute mein VoltGuard-Offline-APK (app-debug.apk) ban kar download ke liye taiyaar mil jayega.',
+          title: 'GitHub Releases Se Direct .apk Download Karein (Bina PC)',
+          body: 'Is project ko GitHub par push karein (ya upar se .zip download karke .github/workflows/build-apk.yml samet GitHub repo mein upload karein). 2 minute mein GitHub Actions build poora karega, fir Releases tab mein seedhe VoltGuard-Offline-NoRoot.apk par tap karke phone mein install karein.',
         },
         {
           title: 'PC Par Android Studio Se Banayein (1-Click Open)',

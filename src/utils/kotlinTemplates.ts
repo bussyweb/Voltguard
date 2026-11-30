@@ -38,6 +38,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
 import android.media.Ringtone
 import android.media.RingtoneManager
@@ -49,6 +50,8 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import android.speech.tts.TextToSpeech
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.Locale
@@ -109,7 +112,6 @@ class BatteryGuardService : Service(), TextToSpeech.OnInitListener {
             val isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
                 status == BatteryManager.BATTERY_STATUS_FULL
 
-            // Real hardware sensors available locally on Android without root
             val tempTenths = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0)
             val temperatureC = tempTenths / 10f
             val voltageMv = intent.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0)
@@ -131,12 +133,10 @@ class BatteryGuardService : Service(), TextToSpeech.OnInitListener {
                 lowAlertSent = false
             }
 
-            // Trigger max charge limit alarm (default ${maxLimit}%)
             if (isCharging && level >= maxLimit && !alarmAcknowledgedForCharge && !alarmRinging) {
                 triggerChargeLimitAlarm(level)
             }
 
-            // Trigger low battery warning (default ${lowLimit}%)
             if (!isCharging && level <= lowLimit && !lowAlertSent) {
                 lowAlertSent = true
                 postLowBatteryNotification(level)
@@ -160,12 +160,17 @@ class BatteryGuardService : Service(), TextToSpeech.OnInitListener {
         super.onCreate()
         createNotificationChannels()
         tts = TextToSpeech(this, this)
-        registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        ContextCompat.registerReceiver(
+            this,
+            batteryReceiver,
+            IntentFilter(Intent.ACTION_BATTERY_CHANGED),
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
     }
 
     override fun onInit(status: Int) {
         if (status == TextToSpeech.SUCCESS) {
-            tts?.language = if (useHinglish) Locale("en", "IN") else Locale.US
+            tts?.language = Locale.forLanguageTag(if (useHinglish) "en-IN" else "en-US")
             ttsReady = true
         }
     }
@@ -180,7 +185,7 @@ class BatteryGuardService : Service(), TextToSpeech.OnInitListener {
             ACTION_STOP_SERVICE -> {
                 stopAlarmSound()
                 _snapshot.value = _snapshot.value.copy(serviceRunning = false, alarmActive = false)
-                stopForeground(STOP_FOREGROUND_REMOVE)
+                ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return START_NOT_STICKY
             }
@@ -190,12 +195,23 @@ class BatteryGuardService : Service(), TextToSpeech.OnInitListener {
                 voiceEnabled = intent?.getBooleanExtra(EXTRA_VOICE_ENABLED, voiceEnabled) ?: voiceEnabled
                 useHinglish = intent?.getBooleanExtra(EXTRA_HINGLISH, useHinglish) ?: useHinglish
                 if (ttsReady) {
-                    tts?.language = if (useHinglish) Locale("en", "IN") else Locale.US
+                    tts?.language = Locale.forLanguageTag(if (useHinglish) "en-IN" else "en-US")
                 }
-                startForeground(
-                    MONITOR_NOTIF_ID,
-                    buildMonitorNotification(_snapshot.value.level, _snapshot.value.isCharging, _snapshot.value.temperatureC)
+
+                val notif = buildMonitorNotification(
+                    _snapshot.value.level,
+                    _snapshot.value.isCharging,
+                    _snapshot.value.temperatureC
                 )
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    startForeground(
+                        MONITOR_NOTIF_ID,
+                        notif,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                    )
+                } else {
+                    startForeground(MONITOR_NOTIF_ID, notif)
+                }
                 _snapshot.value = _snapshot.value.copy(serviceRunning = true)
             }
         }
@@ -218,8 +234,7 @@ class BatteryGuardService : Service(), TextToSpeech.OnInitListener {
             play()
         }
 
-        val vibrator = getVibrator()
-        vibrator.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 400, 200, 400), 0))
+        getVibrator().vibrate(VibrationEffect.createWaveform(longArrayOf(0, 400, 200, 400), 0))
 
         if (voiceEnabled && ttsReady) {
             val spoken = if (useHinglish) {
@@ -234,7 +249,9 @@ class BatteryGuardService : Service(), TextToSpeech.OnInitListener {
             action = ACTION_STOP_ALARM
         }
         val stopPending = PendingIntent.getService(
-            this, 0, stopIntent,
+            this,
+            0,
+            stopIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
@@ -252,7 +269,11 @@ class BatteryGuardService : Service(), TextToSpeech.OnInitListener {
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setOngoing(true)
-            .addAction(android.R.drawable.ic_media_pause, if (useHinglish) "Alarm Band Karein" else "Stop Alarm", stopPending)
+            .addAction(
+                android.R.drawable.ic_media_pause,
+                if (useHinglish) "Alarm Band Karein" else "Stop Alarm",
+                stopPending
+            )
             .build()
 
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -298,10 +319,11 @@ class BatteryGuardService : Service(), TextToSpeech.OnInitListener {
 
     private fun buildMonitorNotification(level: Int, charging: Boolean, tempC: Float): Notification {
         val state = if (charging) "Charging" else "On Battery"
+        val tempText = String.format(Locale.US, "%.1f", tempC)
         return NotificationCompat.Builder(this, MONITOR_CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_lock_idle_charging)
             .setContentTitle("VoltGuard Offline · $level% ($state)")
-            .setContentText("Alarm at $maxLimit% · Temp: \${"%.1f".format(tempC)}°C")
+            .setContentText("Alarm at $maxLimit% · Temp: \${tempText}°C")
             .setOngoing(true)
             .setSilent(true)
             .build()
@@ -315,10 +337,14 @@ class BatteryGuardService : Service(), TextToSpeech.OnInitListener {
     private fun createNotificationChannels() {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val monitorChannel = NotificationChannel(
-            MONITOR_CHANNEL_ID, "Battery Guard Monitor", NotificationManager.IMPORTANCE_LOW
+            MONITOR_CHANNEL_ID,
+            "Battery Guard Monitor",
+            NotificationManager.IMPORTANCE_LOW
         )
         val alarmChannel = NotificationChannel(
-            ALARM_CHANNEL_ID, "Charge Limit Alarm", NotificationManager.IMPORTANCE_HIGH
+            ALARM_CHANNEL_ID,
+            "Charge Limit Alarm",
+            NotificationManager.IMPORTANCE_HIGH
         )
         nm.createNotificationChannel(monitorChannel)
         nm.createNotificationChannel(alarmChannel)
@@ -360,6 +386,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import java.util.Locale
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -414,8 +442,10 @@ fun VoltGuardScreen() {
             putExtra(BatteryGuardService.EXTRA_VOICE_ENABLED, voiceEnabled)
             putExtra(BatteryGuardService.EXTRA_HINGLISH, useHinglish)
         }
-        context.startForegroundService(intent)
+        ContextCompat.startForegroundService(context, intent)
     }
+
+    val tempFormatted = String.format(Locale.US, "%.1f", snapshot.temperatureC)
 
     Column(
         modifier = Modifier
@@ -465,7 +495,7 @@ fun VoltGuardScreen() {
                 )
                 Spacer(Modifier.height(6.dp))
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("Temp: \${"%.1f".format(snapshot.temperatureC)}°C", color = Color(0xFF94A3B8), fontSize = 13.sp)
+                    Text("Temp: \${tempFormatted}°C", color = Color(0xFF94A3B8), fontSize = 13.sp)
                     Text("Voltage: \${snapshot.voltageMv} mV", color = Color(0xFF94A3B8), fontSize = 13.sp)
                     Text("Health: \${snapshot.healthLabel}", color = Color(0xFF34D399), fontSize = 13.sp)
                 }
@@ -480,7 +510,7 @@ fun VoltGuardScreen() {
         Slider(value = maxLimit, onValueChange = { maxLimit = it }, valueRange = 60f..98f)
 
         Text(
-            if (useHinglish) "Low Battery Warning: \${lowLimit.toInt()}%" else "Low Battery Warning: \${lowLimit.toInt()}%",
+            "Low Battery Warning: \${lowLimit.toInt()}%",
             color = Color.White,
             fontWeight = FontWeight.Medium
         )
@@ -572,6 +602,7 @@ fun VoltGuardScreen() {
     <application
         android:allowBackup="false"
         android:icon="@drawable/ic_voltguard"
+        android:roundIcon="@drawable/ic_voltguard"
         android:label="@string/app_name"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.NoActionBar">
@@ -607,12 +638,12 @@ fun VoltGuardScreen() {
 
 android {
     namespace = "com.voltguard.battery"
-    compileSdk = 35
+    compileSdk = 34
 
     defaultConfig {
         applicationId = "com.voltguard.battery"
         minSdk = 26
-        targetSdk = 35
+        targetSdk = 34
         versionCode = 1
         versionName = "1.0.0"
     }
@@ -631,17 +662,17 @@ android {
 }
 
 dependencies {
-    implementation(platform("androidx.compose:compose-bom:2024.12.01"))
-    implementation("androidx.core:core-ktx:1.15.0")
-    implementation("androidx.activity:activity-compose:1.9.3")
+    implementation(platform("androidx.compose:compose-bom:2024.09.03"))
+    implementation("androidx.core:core-ktx:1.13.1")
+    implementation("androidx.activity:activity-compose:1.9.2")
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.material3:material3")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
 }
 `;
 
   const rootGradleCode = `plugins {
-    id("com.android.application") version "8.7.3" apply false
+    id("com.android.application") version "8.6.1" apply false
     id("org.jetbrains.kotlin.android") version "2.0.21" apply false
     id("org.jetbrains.kotlin.plugin.compose") version "2.0.21" apply false
 }
@@ -688,6 +719,7 @@ android.nonTransitiveRClass=true
     <path
         android:strokeColor="#10B981"
         android:strokeWidth="6"
+        android:strokeLineCap="round"
         android:pathData="M54,20 A34,34 0 1,1 26,34" />
     <path
         android:fillColor="#34D399"
@@ -695,12 +727,15 @@ android.nonTransitiveRClass=true
 </vector>
 `;
 
-  const ghWorkflowCode = `name: Build VoltGuard Offline APK
+  const ghWorkflowCode = `name: Build & Publish VoltGuard Offline APK
 
 on:
   push:
     branches: [ main, master ]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build-apk:
@@ -720,14 +755,26 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Compile Debug APK (No Root, Zero Internet Permission)
-        run: gradle assembleDebug
+      - name: Compile 100% Offline No-Root APK
+        run: gradle assembleDebug --no-daemon
 
-      - name: Upload VoltGuard APK
+      - name: Prepare Direct Downloadable APK
+        run: cp app/build/outputs/apk/debug/app-debug.apk VoltGuard-Offline-NoRoot.apk
+
+      - name: Publish Direct APK to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest-apk
+          name: VoltGuard Offline APK (No-Root · Zero Internet)
+          body: "Tap VoltGuard-Offline-NoRoot.apk below to download and install directly on Android. 100% offline, zero internet permission, no root required."
+          files: VoltGuard-Offline-NoRoot.apk
+          make_latest: true
+
+      - name: Upload APK Backup Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: VoltGuard-Offline-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: VoltGuard-Offline-NoRoot-APK
+          path: VoltGuard-Offline-NoRoot.apk
 `;
 
   const readmeCode = `# VoltGuard — 100% Offline, No-Root Android Battery Guard APK
@@ -737,18 +784,15 @@ jobs:
 - **\`allowBackup="false"\`**: Local settings never leave your phone.
 - **No Root Required**: Uses standard Android \`ACTION_BATTERY_CHANGED\` + Foreground Service.
 
-## Option 1: Build APK Without a PC (Using GitHub Actions on Your Phone)
-1. Unzip this folder and upload all files (including \`.github/workflows/build-apk.yml\`) to a new free GitHub repository.
-2. Open the **Actions** tab in your GitHub repo.
-3. Wait ~2 minutes for **Build VoltGuard Offline APK** to finish.
-4. Download **VoltGuard-Offline-APK** (\`app-debug.apk\`) directly to your Android phone and install it.
+## Option 1: Direct APK Download on GitHub Releases (No PC Needed)
+1. Upload this folder's files (including \`.github/workflows/build-apk.yml\`) to a new free GitHub repository.
+2. Wait ~2 minutes for GitHub Actions to finish compiling.
+3. Open your repository's **Releases** tab and tap **\`VoltGuard-Offline-NoRoot.apk\`** to download the direct \`.apk\` file onto your phone and install it!
 
 ## Option 2: Build APK in Android Studio (Windows / Mac / Linux)
-1. Unzip this folder.
-2. Open Android Studio -> **Open** -> select the unzipped \`VoltGuard\` folder.
-3. Wait for Gradle sync to complete.
-4. Click **Build -> Build Bundle(s) / APK(s) -> Build APK(s)**.
-5. Copy \`app/build/outputs/apk/debug/app-debug.apk\` to your Android phone and install it.
+1. Open Android Studio -> **Open** -> select this folder.
+2. Click **Build -> Build Bundle(s) / APK(s) -> Build APK(s)**.
+3. Copy \`app/build/outputs/apk/debug/app-debug.apk\` to your Android phone and install it.
 `;
 
   return [
