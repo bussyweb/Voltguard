@@ -1,0 +1,6 @@
+{
+  "name": "VoltGuard",
+  "description": "No-root Android battery charge limit alarm (90% protector), lithium-ion health tracker, and native Kotlin APK exporter.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
